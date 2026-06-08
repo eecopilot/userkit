@@ -1,0 +1,20 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: userkit-postgres
+    environment:
+      POSTGRES_USER: ${USERKIT_POSTGRES_USER:-userkit}
+      POSTGRES_PASSWORD: ${USERKIT_POSTGRES_PASSWORD:-userkit}
+      POSTGRES_DB: ${USERKIT_POSTGRES_DB:-userkit_test}
+    ports:
+      - "${USERKIT_POSTGRES_PORT:-55432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${USERKIT_POSTGRES_USER:-userkit} -d ${USERKIT_POSTGRES_DB:-userkit_test}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    volumes:
+      - userkit_postgres_data:/var/lib/postgresql/data
+
+volumes:
+  userkit_postgres_data:
