@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 type contextKey string
 
 const currentUserKey contextKey = "userkit.current_user"
+const maxJSONBodyBytes = 1 << 20
 
 type Handler struct {
 	service *userkit.Service
@@ -36,15 +38,19 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /auth/login", h.Login)
 	mux.Handle("GET /me", auth(http.HandlerFunc(h.Me)))
 	mux.Handle("GET /users", auth(h.RequirePermission(userkit.PermissionUserList)(http.HandlerFunc(h.ListUsers))))
-	mux.Handle("GET /users/", auth(h.RequireSelfOrPermission("", userkit.PermissionUserRead)(http.HandlerFunc(h.userByID))))
-	mux.Handle("PATCH /users/", auth(h.RequireSelfOrPermission(userkit.PermissionUserUpdateSelf, userkit.PermissionUserUpdateAny)(http.HandlerFunc(h.userByID))))
-	mux.Handle("POST /users/", auth(http.HandlerFunc(h.userByID)))
-	mux.Handle("DELETE /users/", auth(http.HandlerFunc(h.userByID)))
+	mux.Handle("GET /users/{id}", auth(h.RequireSelfOrPermission("", userkit.PermissionUserRead)(http.HandlerFunc(h.getUser))))
+	mux.Handle("GET /users/{id}/permissions", auth(h.RequireSelfOrPermission("", userkit.PermissionUserRead)(http.HandlerFunc(h.getUserPermissions))))
+	mux.Handle("PATCH /users/{id}", auth(h.RequireSelfOrPermission(userkit.PermissionUserUpdateSelf, userkit.PermissionUserUpdateAny)(http.HandlerFunc(h.updateUser))))
+	mux.Handle("POST /users/{id}/enable", auth(h.RequirePermission(userkit.PermissionUserEnable)(http.HandlerFunc(h.enableUser))))
+	mux.Handle("POST /users/{id}/disable", auth(h.RequirePermission(userkit.PermissionUserDisable)(http.HandlerFunc(h.disableUser))))
+	mux.Handle("POST /users/{id}/reset-password", auth(h.RequirePermission(userkit.PermissionUserResetPassword)(http.HandlerFunc(h.resetPassword))))
+	mux.Handle("POST /users/{id}/roles", auth(h.RequirePermission(userkit.PermissionRoleAssign)(http.HandlerFunc(h.assignRole))))
+	mux.Handle("DELETE /users/{id}/roles/{role}", auth(h.RequirePermission(userkit.PermissionRoleAssign)(http.HandlerFunc(h.removeRole))))
 	mux.Handle("GET /permissions", auth(h.RequirePermission(userkit.PermissionRoleAssign)(http.HandlerFunc(h.ListPermissions))))
 	mux.Handle("GET /roles", auth(h.RequirePermission(userkit.PermissionRoleAssign)(http.HandlerFunc(h.ListRoles))))
 	mux.Handle("POST /roles", auth(h.RequirePermission(userkit.PermissionRoleAssign)(http.HandlerFunc(h.CreateRole))))
-	mux.Handle("POST /roles/", auth(h.RequirePermission(userkit.PermissionRoleAssign)(http.HandlerFunc(h.roleByName))))
-	mux.Handle("DELETE /roles/", auth(h.RequirePermission(userkit.PermissionRoleAssign)(http.HandlerFunc(h.roleByName))))
+	mux.Handle("POST /roles/{role}/permissions", auth(h.RequirePermission(userkit.PermissionRoleAssign)(http.HandlerFunc(h.addRolePermissions))))
+	mux.Handle("DELETE /roles/{role}/permissions/{permission}", auth(h.RequirePermission(userkit.PermissionRoleAssign)(http.HandlerFunc(h.removeRolePermission))))
 }
 
 func (h *Handler) AuthMiddleware(next http.Handler) http.Handler {
@@ -89,7 +95,7 @@ func (h *Handler) RequireSelfOrPermission(selfPermission userkit.Permission, oth
 				writeError(w, userkit.ErrUnauthorized)
 				return
 			}
-			targetID, _ := splitUserAction(strings.TrimPrefix(r.URL.Path, "/users/"))
+			targetID := strings.TrimSpace(r.PathValue("id"))
 			if targetID == "" {
 				writeError(w, userkit.ErrNotFound)
 				return
@@ -119,7 +125,7 @@ func (h *Handler) RequireSelfOrPermission(selfPermission userkit.Permission, oth
 
 func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 	var input userkit.RegisterInput
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+	if err := decodeJSON(w, r, &input); err != nil {
 		writeError(w, userkit.ErrInvalidInput)
 		return
 	}
@@ -133,7 +139,7 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	var input userkit.LoginInput
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+	if err := decodeJSON(w, r, &input); err != nil {
 		writeError(w, userkit.ErrInvalidInput)
 		return
 	}
@@ -171,45 +177,8 @@ func (h *Handler) ListUsers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"users": users})
 }
 
-func (h *Handler) userByID(w http.ResponseWriter, r *http.Request) {
-	path := strings.TrimPrefix(r.URL.Path, "/users/")
-	userID, action := splitUserAction(path)
-	if userID == "" {
-		writeError(w, userkit.ErrNotFound)
-		return
-	}
-
-	switch {
-	case r.Method == http.MethodGet && action == "":
-		h.GetUser(w, r, userID)
-	case r.Method == http.MethodGet && action == "permissions":
-		h.GetUserPermissions(w, r, userID)
-	case r.Method == http.MethodPatch && action == "":
-		h.UpdateUser(w, r, userID)
-	case r.Method == http.MethodPost && action == "enable":
-		h.RequirePermission(userkit.PermissionUserEnable)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			h.EnableUser(w, r, userID)
-		})).ServeHTTP(w, r)
-	case r.Method == http.MethodPost && action == "disable":
-		h.RequirePermission(userkit.PermissionUserDisable)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			h.DisableUser(w, r, userID)
-		})).ServeHTTP(w, r)
-	case r.Method == http.MethodPost && action == "reset-password":
-		h.RequirePermission(userkit.PermissionUserResetPassword)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			h.ResetPassword(w, r, userID)
-		})).ServeHTTP(w, r)
-	case r.Method == http.MethodPost && action == "roles":
-		h.RequirePermission(userkit.PermissionRoleAssign)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			h.AssignRole(w, r, userID)
-		})).ServeHTTP(w, r)
-	case r.Method == http.MethodDelete && strings.HasPrefix(action, "roles/"):
-		role := strings.TrimPrefix(action, "roles/")
-		h.RequirePermission(userkit.PermissionRoleAssign)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			h.RemoveRole(w, r, userID, role)
-		})).ServeHTTP(w, r)
-	default:
-		writeError(w, userkit.ErrNotFound)
-	}
+func (h *Handler) getUser(w http.ResponseWriter, r *http.Request) {
+	h.GetUser(w, r, r.PathValue("id"))
 }
 
 func (h *Handler) GetUser(w http.ResponseWriter, r *http.Request, userID string) {
@@ -221,6 +190,10 @@ func (h *Handler) GetUser(w http.ResponseWriter, r *http.Request, userID string)
 	writeJSON(w, http.StatusOK, user)
 }
 
+func (h *Handler) getUserPermissions(w http.ResponseWriter, r *http.Request) {
+	h.GetUserPermissions(w, r, r.PathValue("id"))
+}
+
 func (h *Handler) GetUserPermissions(w http.ResponseWriter, r *http.Request, userID string) {
 	permissions, err := h.service.GetUserPermissions(r.Context(), userID)
 	if err != nil {
@@ -230,9 +203,13 @@ func (h *Handler) GetUserPermissions(w http.ResponseWriter, r *http.Request, use
 	writeJSON(w, http.StatusOK, map[string]any{"permissions": permissions})
 }
 
+func (h *Handler) updateUser(w http.ResponseWriter, r *http.Request) {
+	h.UpdateUser(w, r, r.PathValue("id"))
+}
+
 func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request, userID string) {
 	var input userkit.UpdateProfileInput
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+	if err := decodeJSON(w, r, &input); err != nil {
 		writeError(w, userkit.ErrInvalidInput)
 		return
 	}
@@ -244,6 +221,10 @@ func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request, userID stri
 	writeJSON(w, http.StatusOK, user)
 }
 
+func (h *Handler) enableUser(w http.ResponseWriter, r *http.Request) {
+	h.EnableUser(w, r, r.PathValue("id"))
+}
+
 func (h *Handler) EnableUser(w http.ResponseWriter, r *http.Request, userID string) {
 	user, err := h.service.EnableUser(r.Context(), userID)
 	if err != nil {
@@ -251,6 +232,10 @@ func (h *Handler) EnableUser(w http.ResponseWriter, r *http.Request, userID stri
 		return
 	}
 	writeJSON(w, http.StatusOK, user)
+}
+
+func (h *Handler) disableUser(w http.ResponseWriter, r *http.Request) {
+	h.DisableUser(w, r, r.PathValue("id"))
 }
 
 func (h *Handler) DisableUser(w http.ResponseWriter, r *http.Request, userID string) {
@@ -262,11 +247,15 @@ func (h *Handler) DisableUser(w http.ResponseWriter, r *http.Request, userID str
 	writeJSON(w, http.StatusOK, user)
 }
 
+func (h *Handler) resetPassword(w http.ResponseWriter, r *http.Request) {
+	h.ResetPassword(w, r, r.PathValue("id"))
+}
+
 func (h *Handler) ResetPassword(w http.ResponseWriter, r *http.Request, userID string) {
 	var input struct {
 		NewPassword string `json:"new_password"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+	if err := decodeJSON(w, r, &input); err != nil {
 		writeError(w, userkit.ErrInvalidInput)
 		return
 	}
@@ -301,7 +290,7 @@ func (h *Handler) ListPermissions(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) CreateRole(w http.ResponseWriter, r *http.Request) {
 	var input userkit.CreateRoleInput
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+	if err := decodeJSON(w, r, &input); err != nil {
 		writeError(w, userkit.ErrInvalidInput)
 		return
 	}
@@ -312,30 +301,15 @@ func (h *Handler) CreateRole(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusCreated)
 }
 
-func (h *Handler) roleByName(w http.ResponseWriter, r *http.Request) {
-	path := strings.TrimPrefix(r.URL.Path, "/roles/")
-	roleName, action := splitRoleAction(path)
-	if roleName == "" {
-		writeError(w, userkit.ErrNotFound)
-		return
-	}
-
-	switch {
-	case r.Method == http.MethodPost && action == "permissions":
-		h.AddRolePermissions(w, r, roleName)
-	case r.Method == http.MethodDelete && strings.HasPrefix(action, "permissions/"):
-		permission := strings.TrimPrefix(action, "permissions/")
-		h.RemoveRolePermission(w, r, roleName, permission)
-	default:
-		writeError(w, userkit.ErrNotFound)
-	}
+func (h *Handler) addRolePermissions(w http.ResponseWriter, r *http.Request) {
+	h.AddRolePermissions(w, r, r.PathValue("role"))
 }
 
 func (h *Handler) AddRolePermissions(w http.ResponseWriter, r *http.Request, roleName string) {
 	var input struct {
 		Permissions []userkit.Permission `json:"permissions"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+	if err := decodeJSON(w, r, &input); err != nil {
 		writeError(w, userkit.ErrInvalidInput)
 		return
 	}
@@ -349,6 +323,10 @@ func (h *Handler) AddRolePermissions(w http.ResponseWriter, r *http.Request, rol
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (h *Handler) removeRolePermission(w http.ResponseWriter, r *http.Request) {
+	h.RemoveRolePermission(w, r, r.PathValue("role"), r.PathValue("permission"))
+}
+
 func (h *Handler) RemoveRolePermission(w http.ResponseWriter, r *http.Request, roleName string, permission string) {
 	if err := h.service.RemoveRolePermission(r.Context(), userkit.RemoveRolePermissionInput{
 		Role:       userkit.RoleName(roleName),
@@ -360,11 +338,15 @@ func (h *Handler) RemoveRolePermission(w http.ResponseWriter, r *http.Request, r
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (h *Handler) assignRole(w http.ResponseWriter, r *http.Request) {
+	h.AssignRole(w, r, r.PathValue("id"))
+}
+
 func (h *Handler) AssignRole(w http.ResponseWriter, r *http.Request, userID string) {
 	var input struct {
 		Role userkit.RoleName `json:"role"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+	if err := decodeJSON(w, r, &input); err != nil {
 		writeError(w, userkit.ErrInvalidInput)
 		return
 	}
@@ -378,6 +360,10 @@ func (h *Handler) AssignRole(w http.ResponseWriter, r *http.Request, userID stri
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (h *Handler) removeRole(w http.ResponseWriter, r *http.Request) {
+	h.RemoveRole(w, r, r.PathValue("id"), r.PathValue("role"))
+}
+
 func (h *Handler) RemoveRole(w http.ResponseWriter, r *http.Request, userID string, role string) {
 	if err := h.service.RemoveRole(r.Context(), userkit.RemoveRoleInput{
 		UserID: userID,
@@ -387,28 +373,6 @@ func (h *Handler) RemoveRole(w http.ResponseWriter, r *http.Request, userID stri
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func splitUserAction(path string) (string, string) {
-	parts := strings.Split(strings.Trim(path, "/"), "/")
-	if len(parts) == 0 || parts[0] == "" {
-		return "", ""
-	}
-	if len(parts) == 1 {
-		return parts[0], ""
-	}
-	return parts[0], strings.Join(parts[1:], "/")
-}
-
-func splitRoleAction(path string) (string, string) {
-	parts := strings.Split(strings.Trim(path, "/"), "/")
-	if len(parts) == 0 || parts[0] == "" {
-		return "", ""
-	}
-	if len(parts) == 1 {
-		return parts[0], ""
-	}
-	return parts[0], strings.Join(parts[1:], "/")
 }
 
 func queryInt(r *http.Request, key string) int {
@@ -424,6 +388,23 @@ func bearerToken(header string) string {
 	return strings.TrimSpace(header)
 }
 
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(dst); err != nil {
+		return err
+	}
+	var extra struct{}
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return errors.New("userkit: request body must contain a single JSON value")
+		}
+		return err
+	}
+	return nil
+}
+
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -431,7 +412,7 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 }
 
 func writeError(w http.ResponseWriter, err error) {
-	writeJSON(w, statusCode(err), map[string]string{"error": err.Error()})
+	writeJSON(w, statusCode(err), map[string]string{"error": publicErrorMessage(err)})
 }
 
 func statusCode(err error) int {
@@ -448,6 +429,23 @@ func statusCode(err error) int {
 		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError
+	}
+}
+
+func publicErrorMessage(err error) string {
+	switch {
+	case errors.Is(err, userkit.ErrInvalidInput):
+		return userkit.ErrInvalidInput.Error()
+	case errors.Is(err, userkit.ErrForbidden):
+		return userkit.ErrForbidden.Error()
+	case errors.Is(err, userkit.ErrInvalidCredentials), errors.Is(err, userkit.ErrUnauthorized), errors.Is(err, userkit.ErrDisabledUser):
+		return userkit.ErrUnauthorized.Error()
+	case errors.Is(err, userkit.ErrNotFound):
+		return userkit.ErrNotFound.Error()
+	case errors.Is(err, userkit.ErrConflict):
+		return userkit.ErrConflict.Error()
+	default:
+		return "userkit: internal server error"
 	}
 }
 

@@ -23,6 +23,9 @@ func (s *Service) issueToken(user User) (string, time.Time, error) {
 			ExpiresAt: jwt.NewNumericDate(expiresAt),
 		},
 	}
+	if s.config.JWTAudience != "" {
+		claims.Audience = jwt.ClaimStrings{s.config.JWTAudience}
+	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	signed, err := token.SignedString([]byte(s.config.JWTSecret))
@@ -38,14 +41,23 @@ func (s *Service) subjectFromToken(rawToken string) (string, error) {
 	}
 
 	claims := &tokenClaims{}
+	options := []jwt.ParserOption{
+		jwt.WithIssuer(s.config.JWTIssuer),
+		jwt.WithExpirationRequired(),
+		jwt.WithTimeFunc(func() time.Time {
+			return s.config.Clock().UTC()
+		}),
+	}
+	if s.config.JWTAudience != "" {
+		options = append(options, jwt.WithAudience(s.config.JWTAudience))
+	}
+
 	token, err := jwt.ParseWithClaims(rawToken, claims, func(token *jwt.Token) (interface{}, error) {
 		if token.Method != jwt.SigningMethodHS256 {
 			return nil, fmt.Errorf("%w: unexpected signing method", ErrUnauthorized)
 		}
 		return []byte(s.config.JWTSecret), nil
-	}, jwt.WithIssuer(s.config.JWTIssuer), jwt.WithExpirationRequired(), jwt.WithTimeFunc(func() time.Time {
-		return s.config.Clock().UTC()
-	}))
+	}, options...)
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrUnauthorized, err)
 	}

@@ -1,6 +1,7 @@
 package httpadapter
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -283,8 +284,8 @@ func TestUnknownUserRoute(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/users/123/unknown", nil)
 	req.Header.Set("Authorization", "Bearer ignored")
 	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401 for missing token validation before route handler, got %d", rec.Code)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown route, got %d", rec.Code)
 	}
 }
 
@@ -316,10 +317,48 @@ func TestUnknownUserRouteWithValidTokenReturnsNotFound(t *testing.T) {
 	}
 }
 
+func TestRegisterRejectsUnknownAndMultipleJSONValues(t *testing.T) {
+	router := New(testService(t)).Routes()
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/auth/register", strings.NewReader(`{"username":"alice","password":"password123","extra":true}`))
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown field, got %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/auth/register", strings.NewReader(`{"username":"alice","password":"password123"} {"username":"bob","password":"password123"}`))
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for multiple JSON values, got %d", rec.Code)
+	}
+}
+
+func TestLoginDisabledUserResponseIsSanitized(t *testing.T) {
+	svc := testService(t)
+	router := New(svc).Routes()
+
+	alice := registerAndLogin(t, router, "alice")
+	if _, err := svc.DisableUser(context.Background(), alice.UserID); err != nil {
+		t.Fatalf("DisableUser() error = %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/auth/login", strings.NewReader(`{"identifier":"alice","password":"password123"}`))
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "disabled") {
+		t.Fatalf("disabled user detail should not be exposed: %s", rec.Body.String())
+	}
+}
+
 func testService(t *testing.T) *userkit.Service {
 	t.Helper()
 	svc, err := userkit.NewService(newAdapterRepo(), userkit.Config{
-		JWTSecret:  "test-secret",
+		JWTSecret:  "test-secret-for-userkit",
 		JWTIssuer:  "test-issuer",
 		BCryptCost: bcrypt.MinCost,
 	})

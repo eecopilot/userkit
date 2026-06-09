@@ -2,15 +2,16 @@
 
 ## 项目目标
 
-这个项目是一个可复用的 Go 用户系统模块，module path 为 `github.com/eecopilot/userkit`。第一版聚焦注册、登录验证、基础用户管理、PostgreSQL 持久化、JWT 鉴权和 Gin 接入，方便后续项目直接 import 使用。
+这个项目是一个可复用的 Go 用户系统模块，module path 为 `github.com/eecopilot/userkit`。当前版本聚焦注册、登录验证、基础用户管理、PostgreSQL 持久化、JWT 鉴权、最小可用 RBAC 和 Gin/`net/http` 接入，方便后续项目直接 import 使用。
 
-## 第一版边界
+## 当前版本边界
 
 - 核心包优先，Gin 是推荐 HTTP 接入方式，同时保留标准库 `net/http` 适配示例。
 - 使用 PostgreSQL，不实现 SQLite 或内存存储。
 - 使用 JWT，不实现 Session Cookie。
 - 用户管理仅覆盖基础能力：查询、列表、更新资料、启用/禁用、重置密码。
-- 不实现完整 RBAC、邮箱验证、找回密码、审计日志或多租户。
+- 提供最小可用 RBAC：预置角色/权限、动态角色、权限配置和角色分配。
+- 不实现角色继承、策略引擎、邮箱验证、找回密码、审计日志或多租户。
 - 不从环境变量读取配置，数据库连接和配置由接入项目传入。
 
 ## 网络问题
@@ -27,6 +28,7 @@
 - [x] 提供 Gin 示例接口：注册、登录、当前用户、用户列表、用户详情、更新、禁用/启用、重置密码
 - [x] 保留 `net/http` 示例接口，方便不使用 Gin 的项目接入
 - [x] 增加数据库迁移 SQL：创建用户表、唯一约束、索引、状态字段
+- [x] 增加最小可用 RBAC：角色、权限、角色分配、动态角色和权限配置
 - [x] 编写单元测试和集成测试入口
 - [x] 生成中文 `AGENTS.md`
 - [x] 生成中文使用文档 `docs/usage.md`
@@ -37,7 +39,8 @@
 - `postgres/`：PostgreSQL repository 实现，依赖 `database/sql` 和 `pgx` driver。
 - `ginadapter/`：推荐的 Gin handler 示例。
 - `httpadapter/`：标准库 `net/http` handler 示例。
-- `migrations/001_create_users.sql`：PostgreSQL 初始化迁移。
+- `migrations/001_create_users.sql`：PostgreSQL 用户表初始化迁移。
+- `migrations/002_add_rbac.sql`：RBAC 角色、权限和关联表迁移。
 - `docs/usage.md`：接入使用指南，覆盖安装、迁移、服务初始化、Gin/`net/http` 接入、HTTP API 和测试命令。
 - `service_test.go`、`ginadapter/handler_test.go`、`httpadapter/handler_test.go`：单元测试。
 - `postgres/repository_integration_test.go`：可选集成测试入口。
@@ -147,7 +150,7 @@ curl http://192.168.1.30:8080/users/USER_ID/permissions \
 
 ## 数据库迁移
 
-接入项目需要在启动前执行 `migrations/001_create_users.sql`。迁移会创建 `users` 表，并为非空邮箱、非空用户名创建大小写不敏感唯一索引。
+接入项目需要在启动前依次执行 `migrations/001_create_users.sql` 和 `migrations/002_add_rbac.sql`。迁移会创建 `users` 表、RBAC 相关表，并为非空邮箱、非空用户名创建大小写不敏感唯一索引。
 
 ## 接入示例
 
@@ -159,7 +162,7 @@ if err != nil {
 
 repo := postgres.New(db)
 svc, err := userkit.NewService(repo, userkit.Config{
-	JWTSecret: "change-me",
+	JWTSecret: "change-me-to-a-long-random-secret",
 	JWTIssuer: "my-app",
 })
 if err != nil {
@@ -197,14 +200,14 @@ import (
 - 密码最少 8 个字符，服务内部使用 bcrypt 哈希。
 - `User` 返回结构不包含密码哈希。
 - 禁用用户不能登录；禁用用户的 token 校验会失败。
-- 管理接口只做认证示例，不内置管理员角色判断；真实项目应在接入层增加权限控制。
+- 管理接口会基于内置 RBAC 做基础权限判断；真实项目如需更细粒度业务规则，可在接入层继续叠加控制。
 - 当前 module 使用 Go 1.24.3。
 - Gin 版本当前使用 `github.com/gin-gonic/gin v1.10.1`。
 
 ## 后续扩展建议
 
 - 邮箱验证和找回密码。
-- 管理员角色、权限表和 RBAC。
+- 更细粒度 RBAC、角色继承或策略引擎。
 - 审计日志。
 - 多租户隔离。
 - refresh token 和 token 吊销。

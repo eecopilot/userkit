@@ -58,6 +58,40 @@ func TestServiceRegisterLoginAndValidateToken(t *testing.T) {
 	}
 }
 
+func TestServiceValidateTokenRequiresConfiguredAudience(t *testing.T) {
+	repo := newFakeRepo()
+	svc, err := NewService(repo, Config{
+		JWTSecret:   "test-secret-for-userkit",
+		JWTIssuer:   "test-issuer",
+		JWTAudience: "app-a",
+		BCryptCost:  bcrypt.MinCost,
+	})
+	if err != nil {
+		t.Fatalf("NewService(app-a) error = %v", err)
+	}
+
+	result, err := svc.Register(context.Background(), RegisterInput{
+		Username: "alice",
+		Password: "password123",
+	})
+	if err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+
+	wrongAudience, err := NewService(repo, Config{
+		JWTSecret:   "test-secret-for-userkit",
+		JWTIssuer:   "test-issuer",
+		JWTAudience: "app-b",
+		BCryptCost:  bcrypt.MinCost,
+	})
+	if err != nil {
+		t.Fatalf("NewService(app-b) error = %v", err)
+	}
+	if _, err := wrongAudience.ValidateToken(context.Background(), result.Token); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized for wrong audience, got %v", err)
+	}
+}
+
 func TestServiceRejectsInvalidRegisterInput(t *testing.T) {
 	svc := newTestService(t, newFakeRepo())
 
@@ -327,7 +361,6 @@ func TestServiceCreateRoleAndManagePermissions(t *testing.T) {
 		Permissions: []Permission{
 			PermissionUserRead,
 			" user:list ",
-			"",
 			PermissionUserRead,
 		},
 	}); err != nil {
@@ -392,6 +425,35 @@ func TestServiceCreateRoleAndManagePermissions(t *testing.T) {
 	}
 	if err := svc.RequirePermission(context.Background(), result.User.ID, PermissionUserList); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("expected removed permission to be forbidden, got %v", err)
+	}
+}
+
+func TestServiceRejectsInvalidRoleAndPermissionNames(t *testing.T) {
+	svc := newTestService(t, newFakeRepo())
+
+	if err := svc.CreateRole(context.Background(), CreateRoleInput{Name: "Admin"}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected invalid uppercase role, got %v", err)
+	}
+	if err := svc.CreateRole(context.Background(), CreateRoleInput{Name: "bad role"}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected invalid role with space, got %v", err)
+	}
+	if err := svc.CreateRole(context.Background(), CreateRoleInput{
+		Name:        "auditor",
+		Permissions: []Permission{""},
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected empty permission to be invalid, got %v", err)
+	}
+	if err := svc.CreateRole(context.Background(), CreateRoleInput{
+		Name:        "auditor",
+		Permissions: []Permission{"user::read"},
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected invalid permission segment, got %v", err)
+	}
+	if err := svc.CreateRole(context.Background(), CreateRoleInput{
+		Name:        "support-admin_1",
+		Permissions: []Permission{"report:view"},
+	}); err != nil {
+		t.Fatalf("expected valid custom role and permission, got %v", err)
 	}
 }
 
@@ -472,7 +534,7 @@ func TestServiceCanAccessUserUpdateRules(t *testing.T) {
 func newTestService(t *testing.T, repo Repository) *Service {
 	t.Helper()
 	svc, err := NewService(repo, Config{
-		JWTSecret:  "test-secret",
+		JWTSecret:  "test-secret-for-userkit",
 		JWTIssuer:  "test-issuer",
 		TokenTTL:   time.Hour,
 		BCryptCost: bcrypt.MinCost,

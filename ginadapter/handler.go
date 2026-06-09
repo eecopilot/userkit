@@ -2,7 +2,9 @@ package ginadapter
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,6 +14,7 @@ import (
 )
 
 const currentUserKey = "userkit.current_user"
+const maxJSONBodyBytes = 1 << 20
 
 type Handler struct {
 	service *userkit.Service
@@ -128,7 +131,7 @@ func (h *Handler) RequireSelfOrPermission(selfPermission userkit.Permission, oth
 
 func (h *Handler) Register(c *gin.Context) {
 	var input userkit.RegisterInput
-	if err := c.ShouldBindJSON(&input); err != nil {
+	if err := decodeJSON(c, &input); err != nil {
 		writeError(c, userkit.ErrInvalidInput)
 		return
 	}
@@ -142,7 +145,7 @@ func (h *Handler) Register(c *gin.Context) {
 
 func (h *Handler) Login(c *gin.Context) {
 	var input userkit.LoginInput
-	if err := c.ShouldBindJSON(&input); err != nil {
+	if err := decodeJSON(c, &input); err != nil {
 		writeError(c, userkit.ErrInvalidInput)
 		return
 	}
@@ -200,7 +203,7 @@ func (h *Handler) GetUserPermissions(c *gin.Context) {
 
 func (h *Handler) UpdateUser(c *gin.Context) {
 	var input userkit.UpdateProfileInput
-	if err := c.ShouldBindJSON(&input); err != nil {
+	if err := decodeJSON(c, &input); err != nil {
 		writeError(c, userkit.ErrInvalidInput)
 		return
 	}
@@ -234,7 +237,7 @@ func (h *Handler) ResetPassword(c *gin.Context) {
 	var input struct {
 		NewPassword string `json:"new_password"`
 	}
-	if err := c.ShouldBindJSON(&input); err != nil {
+	if err := decodeJSON(c, &input); err != nil {
 		writeError(c, userkit.ErrInvalidInput)
 		return
 	}
@@ -269,7 +272,7 @@ func (h *Handler) ListPermissions(c *gin.Context) {
 
 func (h *Handler) CreateRole(c *gin.Context) {
 	var input userkit.CreateRoleInput
-	if err := c.ShouldBindJSON(&input); err != nil {
+	if err := decodeJSON(c, &input); err != nil {
 		writeError(c, userkit.ErrInvalidInput)
 		return
 	}
@@ -284,7 +287,7 @@ func (h *Handler) AddRolePermissions(c *gin.Context) {
 	var input struct {
 		Permissions []userkit.Permission `json:"permissions"`
 	}
-	if err := c.ShouldBindJSON(&input); err != nil {
+	if err := decodeJSON(c, &input); err != nil {
 		writeError(c, userkit.ErrInvalidInput)
 		return
 	}
@@ -313,7 +316,7 @@ func (h *Handler) AssignRole(c *gin.Context) {
 	var input struct {
 		Role userkit.RoleName `json:"role"`
 	}
-	if err := c.ShouldBindJSON(&input); err != nil {
+	if err := decodeJSON(c, &input); err != nil {
 		writeError(c, userkit.ErrInvalidInput)
 		return
 	}
@@ -351,9 +354,26 @@ func bearerToken(header string) string {
 	return strings.TrimSpace(header)
 }
 
+func decodeJSON(c *gin.Context, dst any) error {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxJSONBodyBytes)
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(dst); err != nil {
+		return err
+	}
+	var extra struct{}
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return errors.New("userkit: request body must contain a single JSON value")
+		}
+		return err
+	}
+	return nil
+}
+
 func writeError(c *gin.Context, err error) {
 	status := statusCode(err)
-	c.JSON(status, gin.H{"error": err.Error()})
+	c.JSON(status, gin.H{"error": publicErrorMessage(err)})
 }
 
 func statusCode(err error) int {
@@ -370,6 +390,23 @@ func statusCode(err error) int {
 		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError
+	}
+}
+
+func publicErrorMessage(err error) string {
+	switch {
+	case errors.Is(err, userkit.ErrInvalidInput):
+		return userkit.ErrInvalidInput.Error()
+	case errors.Is(err, userkit.ErrForbidden):
+		return userkit.ErrForbidden.Error()
+	case errors.Is(err, userkit.ErrInvalidCredentials), errors.Is(err, userkit.ErrUnauthorized), errors.Is(err, userkit.ErrDisabledUser):
+		return userkit.ErrUnauthorized.Error()
+	case errors.Is(err, userkit.ErrNotFound):
+		return userkit.ErrNotFound.Error()
+	case errors.Is(err, userkit.ErrConflict):
+		return userkit.ErrConflict.Error()
+	default:
+		return "userkit: internal server error"
 	}
 }
 

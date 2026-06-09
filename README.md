@@ -79,8 +79,9 @@ func main() {
 	}
 
 	svc, err := userkit.NewService(postgres.New(db), userkit.Config{
-		JWTSecret: "change-me-to-a-long-random-secret",
-		JWTIssuer: "my-app",
+		JWTSecret:   "change-me-to-a-long-random-secret",
+		JWTIssuer:   "my-app",
+		JWTAudience: "my-app-users",
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -131,6 +132,8 @@ ginadapter.New(svc).RegisterRoutes(router.Group("/api"))
 
 新注册用户默认拥有 `user` 角色。角色和权限可以通过 HTTP API 动态管理。
 
+自定义角色名使用小写字母、数字、下划线或短横线；自定义权限名使用冒号分隔的小写动作段，例如 `report:view`。
+
 详细设计见 [docs/rbac.md](docs/rbac.md)。
 
 ## Demo
@@ -171,4 +174,3 @@ go test ./... -tags=integration
 - [使用指南](docs/usage.md)
 - [RBAC 设计](docs/rbac.md)
 - [RBAC demo](examples/rbacdemo/README.md)
-

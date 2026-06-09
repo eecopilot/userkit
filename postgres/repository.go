@@ -127,14 +127,24 @@ func (r *Repository) ListUsers(ctx context.Context, input userkit.ListUsersInput
 		if err != nil {
 			return nil, mapError(err)
 		}
-		record.Roles, err = loadUserRoles(ctx, r.db, record.ID)
-		if err != nil {
-			return nil, mapError(err)
-		}
 		records = append(records, record)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, mapError(err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, mapError(err)
+	}
+
+	rolesByUserID, err := loadUserRolesForUsers(ctx, r.db, records)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	for i := range records {
+		records[i].Roles = rolesByUserID[records[i].ID]
+		if records[i].Roles == nil {
+			records[i].Roles = []userkit.RoleName{}
+		}
 	}
 	return records, nil
 }
@@ -466,6 +476,51 @@ func loadUserRoles(ctx context.Context, db queryer, userID string) ([]userkit.Ro
 	}
 	slices.Sort(roles)
 	return roles, nil
+}
+
+func loadUserRolesForUsers(ctx context.Context, db queryer, records []userkit.UserRecord) (map[string][]userkit.RoleName, error) {
+	rolesByUserID := make(map[string][]userkit.RoleName, len(records))
+	if len(records) == 0 {
+		return rolesByUserID, nil
+	}
+
+	args := make([]any, 0, len(records))
+	placeholders := make([]string, 0, len(records))
+	for i, record := range records {
+		args = append(args, record.ID)
+		placeholders = append(placeholders, fmt.Sprintf("$%d::uuid", i+1))
+		rolesByUserID[record.ID] = []userkit.RoleName{}
+	}
+
+	query := `
+		SELECT user_id::text, role_name
+		FROM user_roles
+		WHERE user_id IN (` + strings.Join(placeholders, ", ") + `)
+		ORDER BY user_id, role_name
+	`
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			userID string
+			role   userkit.RoleName
+		)
+		if err := rows.Scan(&userID, &role); err != nil {
+			return nil, err
+		}
+		rolesByUserID[userID] = append(rolesByUserID[userID], role)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for userID := range rolesByUserID {
+		slices.Sort(rolesByUserID[userID])
+	}
+	return rolesByUserID, nil
 }
 
 func addRolePermissions(ctx context.Context, db execer, role userkit.RoleName, permissions []userkit.Permission) error {

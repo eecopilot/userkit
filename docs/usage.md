@@ -12,6 +12,7 @@
 - 禁用用户不能登录，禁用用户的 token 校验会失败。
 - `User` 对外返回不包含密码哈希。
 - 内置最小可用 RBAC，支持角色、权限和角色分配接口。
+- 自定义角色名使用小写字母、数字、下划线或短横线，权限名使用冒号分隔的小写动作段，例如 `report:view`。
 - 不实现邮箱验证、找回密码、审计日志、多租户或 token 吊销。
 - 不从环境变量读取配置，数据库连接和配置由接入项目传入。
 
@@ -67,9 +68,10 @@ func newUserService(databaseURL string) (*userkit.Service, error) {
 
 	repo := postgres.New(db)
 	return userkit.NewService(repo, userkit.Config{
-		JWTSecret: "change-me-to-a-long-random-secret",
-		JWTIssuer: "my-app",
-		TokenTTL:  24 * time.Hour,
+		JWTSecret:   "change-me-to-a-long-random-secret",
+		JWTIssuer:   "my-app",
+		JWTAudience: "my-app-users",
+		TokenTTL:    24 * time.Hour,
 	})
 }
 ```
@@ -78,8 +80,9 @@ func newUserService(databaseURL string) (*userkit.Service, error) {
 
 | 字段 | 说明 |
 | --- | --- |
-| `JWTSecret` | 必填，用于 HS256 JWT 签名。 |
+| `JWTSecret` | 必填，用于 HS256 JWT 签名，至少 16 字节。 |
 | `JWTIssuer` | JWT issuer，签发和校验时保持一致。 |
+| `JWTAudience` | 可选 JWT audience；设置后签发和校验都会要求匹配。 |
 | `TokenTTL` | token 有效期；未设置时默认 24 小时。 |
 | `BCryptCost` | bcrypt cost；未设置时使用 `bcrypt.DefaultCost`。 |
 | `Clock` | 可选时钟函数，主要用于测试。 |
@@ -309,6 +312,8 @@ curl -X POST http://localhost:8080/users/USER_ID/reset-password \
 需要 `user:reset_password` 权限。默认由 `user_admin` 和 `super_admin` 持有。
 
 ### 角色管理
+
+自定义角色名限制为 1 到 64 个字符，只允许小写字母、数字、下划线和短横线。自定义权限名限制为 1 到 128 个字符，使用冒号分段，每段只允许小写字母、数字、下划线和短横线，例如 `report:view` 或 `invoice:item:update`。
 
 列出可用角色：
 

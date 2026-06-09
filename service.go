@@ -13,6 +13,8 @@ const (
 	defaultListLimit = 50
 	maxListLimit     = 200
 	minPasswordLen   = 8
+	maxRoleNameLen   = 64
+	maxPermissionLen = 128
 )
 
 type Service struct {
@@ -208,11 +210,12 @@ func (s *Service) GetUserPermissions(ctx context.Context, userID string) ([]Perm
 
 func (s *Service) HasPermission(ctx context.Context, userID string, permission Permission) (bool, error) {
 	userID = strings.TrimSpace(userID)
+	permission = Permission(strings.TrimSpace(string(permission)))
 	if userID == "" {
 		return false, fmt.Errorf("%w: user id is required", ErrInvalidInput)
 	}
-	if permission == "" {
-		return false, fmt.Errorf("%w: permission is required", ErrInvalidInput)
+	if err := validatePermission(permission); err != nil {
+		return false, err
 	}
 
 	permissions, err := s.repo.GetUserPermissions(ctx, userID)
@@ -272,8 +275,8 @@ func (s *Service) AssignRole(ctx context.Context, input AssignRoleInput) error {
 	if userID == "" {
 		return fmt.Errorf("%w: user id is required", ErrInvalidInput)
 	}
-	if role == "" {
-		return fmt.Errorf("%w: role is required", ErrInvalidInput)
+	if err := validateRoleName(role); err != nil {
+		return err
 	}
 	return s.repo.AssignRole(ctx, userID, role)
 }
@@ -284,8 +287,8 @@ func (s *Service) RemoveRole(ctx context.Context, input RemoveRoleInput) error {
 	if userID == "" {
 		return fmt.Errorf("%w: user id is required", ErrInvalidInput)
 	}
-	if role == "" {
-		return fmt.Errorf("%w: role is required", ErrInvalidInput)
+	if err := validateRoleName(role); err != nil {
+		return err
 	}
 	return s.repo.RemoveRole(ctx, userID, role)
 }
@@ -300,22 +303,29 @@ func (s *Service) ListPermissions(ctx context.Context) ([]Permission, error) {
 
 func (s *Service) CreateRole(ctx context.Context, input CreateRoleInput) error {
 	name := RoleName(strings.TrimSpace(string(input.Name)))
-	if name == "" {
-		return fmt.Errorf("%w: role name is required", ErrInvalidInput)
+	if err := validateRoleName(name); err != nil {
+		return err
+	}
+	permissions, err := normalizePermissions(input.Permissions)
+	if err != nil {
+		return err
 	}
 	role := Role{
 		Name:        name,
-		Permissions: normalizePermissions(input.Permissions),
+		Permissions: permissions,
 	}
 	return s.repo.CreateRole(ctx, role)
 }
 
 func (s *Service) AddRolePermissions(ctx context.Context, input AddRolePermissionsInput) error {
 	role := RoleName(strings.TrimSpace(string(input.Role)))
-	if role == "" {
-		return fmt.Errorf("%w: role is required", ErrInvalidInput)
+	if err := validateRoleName(role); err != nil {
+		return err
 	}
-	permissions := normalizePermissions(input.Permissions)
+	permissions, err := normalizePermissions(input.Permissions)
+	if err != nil {
+		return err
+	}
 	if len(permissions) == 0 {
 		return fmt.Errorf("%w: at least one permission is required", ErrInvalidInput)
 	}
@@ -325,11 +335,11 @@ func (s *Service) AddRolePermissions(ctx context.Context, input AddRolePermissio
 func (s *Service) RemoveRolePermission(ctx context.Context, input RemoveRolePermissionInput) error {
 	role := RoleName(strings.TrimSpace(string(input.Role)))
 	permission := Permission(strings.TrimSpace(string(input.Permission)))
-	if role == "" {
-		return fmt.Errorf("%w: role is required", ErrInvalidInput)
+	if err := validateRoleName(role); err != nil {
+		return err
 	}
-	if permission == "" {
-		return fmt.Errorf("%w: permission is required", ErrInvalidInput)
+	if err := validatePermission(permission); err != nil {
+		return err
 	}
 	return s.repo.RemoveRolePermission(ctx, role, permission)
 }
@@ -406,13 +416,64 @@ func trimStringPtr(value *string) *string {
 	return &trimmed
 }
 
-func normalizePermissions(in []Permission) []Permission {
+func validateRoleName(role RoleName) error {
+	name := string(role)
+	if name == "" {
+		return fmt.Errorf("%w: role is required", ErrInvalidInput)
+	}
+	if len(name) > maxRoleNameLen {
+		return fmt.Errorf("%w: role must be at most %d characters", ErrInvalidInput, maxRoleNameLen)
+	}
+	if strings.Contains(name, ":") {
+		return fmt.Errorf("%w: role may not contain colon", ErrInvalidInput)
+	}
+	for i := 0; i < len(name); i++ {
+		if !isNameChar(name[i]) {
+			return fmt.Errorf("%w: role contains invalid character", ErrInvalidInput)
+		}
+	}
+	return nil
+}
+
+func validatePermission(permission Permission) error {
+	name := string(permission)
+	if name == "" {
+		return fmt.Errorf("%w: permission is required", ErrInvalidInput)
+	}
+	if len(name) > maxPermissionLen {
+		return fmt.Errorf("%w: permission must be at most %d characters", ErrInvalidInput, maxPermissionLen)
+	}
+	segments := strings.Split(name, ":")
+	for _, segment := range segments {
+		if segment == "" {
+			return fmt.Errorf("%w: permission contains empty segment", ErrInvalidInput)
+		}
+		for i := 0; i < len(segment); i++ {
+			if !isNameChar(segment[i]) {
+				return fmt.Errorf("%w: permission contains invalid character", ErrInvalidInput)
+			}
+		}
+	}
+	return nil
+}
+
+func isNameChar(ch byte) bool {
+	return (ch >= 'a' && ch <= 'z') ||
+		(ch >= '0' && ch <= '9') ||
+		ch == '_' ||
+		ch == '-'
+}
+
+func normalizePermissions(in []Permission) ([]Permission, error) {
 	seen := make(map[Permission]struct{})
 	out := make([]Permission, 0, len(in))
 	for _, permission := range in {
 		normalized := Permission(strings.TrimSpace(string(permission)))
 		if normalized == "" {
-			continue
+			return nil, fmt.Errorf("%w: permission is required", ErrInvalidInput)
+		}
+		if err := validatePermission(normalized); err != nil {
+			return nil, err
 		}
 		if _, ok := seen[normalized]; ok {
 			continue
@@ -420,5 +481,5 @@ func normalizePermissions(in []Permission) []Permission {
 		seen[normalized] = struct{}{}
 		out = append(out, normalized)
 	}
-	return out
+	return out, nil
 }
