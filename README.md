@@ -6,14 +6,14 @@
 github.com/eecopilot/userkit
 ```
 
-它适合被业务项目 import 使用，提供注册、登录、JWT 鉴权、基础用户管理、PostgreSQL 持久化、Gin / `net/http` 接入，以及最小可用 RBAC。
+它适合被业务项目 import 使用，提供注册、登录、JWT 鉴权、基础用户管理、PostgreSQL / SQLite 持久化、Gin / `net/http` 接入，以及最小可用 RBAC。
 
 ## 功能
 
 - 用户注册和登录，支持邮箱或用户名登录。
 - bcrypt 密码哈希。
 - JWT Bearer Token 签发和校验。
-- PostgreSQL repository 实现。
+- PostgreSQL 和 SQLite 两种 repository 实现，可自由选择。
 - 基础用户管理：查询、列表、更新资料、启用/禁用、重置密码。
 - 最小可用 RBAC：角色、权限、角色分配、动态角色和权限配置。
 - Gin adapter 和标准库 `net/http` adapter。
@@ -26,14 +26,21 @@ github.com/eecopilot/userkit
 - refresh token 和 token 吊销。
 - 审计日志。
 - 多租户。
-- SQLite、MySQL 或 Redis repository。
+- MySQL 或 Redis repository。
 
 ## 安装
 
 ```bash
 go get github.com/eecopilot/userkit
+```
+
+选择 PostgreSQL 时还需要 pgx driver：
+
+```bash
 go get github.com/jackc/pgx/v5
 ```
+
+SQLite 实现使用纯 Go 的 `modernc.org/sqlite`，随 `userkit/sqlite` 依赖自动安装，不需要 CGO 或系统 SQLite 开发库。
 
 如果使用 Gin adapter：
 
@@ -43,7 +50,9 @@ go get github.com/gin-gonic/gin
 
 ## 数据库迁移
 
-接入项目需要先执行迁移：
+### PostgreSQL
+
+启动应用前依次执行：
 
 ```text
 migrations/001_create_users.sql
@@ -57,28 +66,46 @@ cp .env.example .env
 docker compose up -d postgres
 ```
 
+### SQLite
+
+推荐使用 `sqlite.Open`。它会创建数据库文件、启用外键约束、WAL 和 5 秒 busy timeout，并自动执行内嵌迁移，不需要手工运行 SQL：
+
+```go
+db, err := sqlite.Open(context.Background(), "./userkit.db")
+if err != nil {
+	log.Fatal(err)
+}
+defer db.Close()
+
+repo := sqlite.New(db)
+```
+
+如果数据库连接由接入项目自行创建，需要先调用 `sqlite.Migrate(ctx, db)`，再传给 `sqlite.New(db)`。
+
 ## 快速接入
+
+以下示例使用 SQLite，复制后即可运行：
 
 ```go
 package main
 
 import (
-	"database/sql"
+	"context"
 	"log"
 
 	"github.com/eecopilot/userkit"
 	"github.com/eecopilot/userkit/ginadapter"
-	"github.com/eecopilot/userkit/postgres"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/eecopilot/userkit/sqlite"
 )
 
 func main() {
-	db, err := sql.Open("pgx", "postgres://user:pass@localhost:5432/app?sslmode=disable")
+	db, err := sqlite.Open(context.Background(), "./userkit.db")
 	if err != nil {
 		log.Fatal(err)
 	}
+	defer db.Close()
 
-	svc, err := userkit.NewService(postgres.New(db), userkit.Config{
+	svc, err := userkit.NewService(sqlite.New(db), userkit.Config{
 		JWTSecret:   "change-me-to-a-long-random-secret",
 		JWTIssuer:   "my-app",
 		JWTAudience: "my-app-users",
@@ -91,6 +118,20 @@ func main() {
 	log.Fatal(router.Run(":8080"))
 }
 ```
+
+使用 PostgreSQL 时，将数据库初始化替换为：
+
+```go
+db, err := sql.Open("pgx", "postgres://user:pass@localhost:5432/app?sslmode=disable")
+if err != nil {
+	log.Fatal(err)
+}
+defer db.Close()
+
+repo := postgres.New(db)
+```
+
+后续使用 `userkit.NewService(repo, config)`，替代 SQLite 示例中的 `userkit.NewService(sqlite.New(db), config)`。同时导入 `database/sql`、`github.com/eecopilot/userkit/postgres` 和 `_ "github.com/jackc/pgx/v5/stdlib"`。PostgreSQL 需要在启动前手工完成迁移。
 
 如果项目已有 Gin engine：
 
@@ -144,10 +185,22 @@ ginadapter.New(svc).RegisterRoutes(router.Group("/api"))
 examples/rbacdemo
 ```
 
-启动示例：
+使用 SQLite 启动，无需预先创建数据库或执行迁移：
 
 ```bash
 go run ./examples/rbacdemo/server \
+  -driver sqlite \
+  -sqlite-path './userkit.db' \
+  -jwt-secret 'change-me-to-a-long-random-secret' \
+  -jwt-issuer 'rbac-demo' \
+  -addr ':8080'
+```
+
+使用 PostgreSQL 启动：
+
+```bash
+go run ./examples/rbacdemo/server \
+  -driver postgres \
   -database-url 'postgres://userkit:userkit@localhost:55432/userkit_test?sslmode=disable' \
   -jwt-secret 'change-me-to-a-long-random-secret' \
   -jwt-issuer 'rbac-demo' \
@@ -158,6 +211,12 @@ go run ./examples/rbacdemo/server \
 
 ```bash
 go test ./...
+```
+
+只验证 SQLite repository：
+
+```bash
+go test -count=1 ./sqlite
 ```
 
 集成测试：

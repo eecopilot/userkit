@@ -1,10 +1,10 @@
 # userkit 使用指南
 
-`github.com/eecopilot/userkit` 是一个可复用的 Go 用户系统模块，提供注册、登录、JWT 校验、基础用户管理、PostgreSQL 持久化，以及 Gin 和标准库 `net/http` 的接入示例。
+`github.com/eecopilot/userkit` 是一个可复用的 Go 用户系统模块，提供注册、登录、JWT 校验、基础用户管理、PostgreSQL / SQLite 持久化，以及 Gin 和标准库 `net/http` 的接入示例。
 
 ## 功能边界
 
-- 使用 PostgreSQL 作为持久化存储。
+- 可选择 PostgreSQL 或 SQLite 作为持久化存储，两种实现都满足同一个 `userkit.Repository` 接口。
 - 使用 JWT Bearer Token，不提供 Session Cookie。
 - 注册时 `email` 和 `username` 至少填写一个。
 - 登录时使用 `identifier`，可以是邮箱或用户名。
@@ -22,8 +22,15 @@
 
 ```bash
 go get github.com/eecopilot/userkit
+```
+
+选择 PostgreSQL 时还需要 pgx driver：
+
+```bash
 go get github.com/jackc/pgx/v5
 ```
+
+SQLite repository 使用纯 Go 的 `modernc.org/sqlite`，导入 `github.com/eecopilot/userkit/sqlite` 后会自动拉取依赖，不需要 CGO 或系统 SQLite 开发库。
 
 如果使用 Gin adapter，还需要：
 
@@ -31,7 +38,16 @@ go get github.com/jackc/pgx/v5
 go get github.com/gin-gonic/gin
 ```
 
+## 选择数据库
+
+- PostgreSQL 适合多实例部署、写入并发较高或已有 PostgreSQL 基础设施的项目。
+- SQLite 适合单机服务、桌面工具、内部应用、demo 和本地开发。数据库是一个普通文件，部署和备份更简单，但同一时间只允许一个写事务。
+
+两个 repository 的用户、状态、RBAC 和错误语义保持一致，业务服务和 HTTP adapter 不需要因数据库类型而改变。
+
 ## 数据库迁移
+
+### PostgreSQL
 
 接入项目需要在启动前执行本仓库的迁移文件：
 
@@ -46,35 +62,112 @@ migrations/002_add_rbac.sql
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 ```
 
+### SQLite
+
+推荐使用 `sqlite.Open` 打开数据库。它会自动完成以下工作：
+
+- 创建不存在的数据库文件。
+- 为每个连接启用外键约束。
+- 启用 WAL journal mode。
+- 设置 5 秒 busy timeout，短时间写锁冲突会等待而不是立即失败。
+- 按文件名顺序执行内嵌于 package 的 SQLite 迁移；迁移可重复执行。
+
+```go
+ctx := context.Background()
+db, err := sqlite.Open(ctx, "./data/userkit.db")
+if err != nil {
+	return err
+}
+defer db.Close()
+```
+
+数据库文件的父目录必须已经存在，并且运行用户需要对目录和数据库文件有读写权限。
+
+如果接入项目已经自行创建了 `*sql.DB`，需要先迁移再创建 repository：
+
+```go
+db, err := sql.Open("sqlite", dsn)
+if err != nil {
+	return err
+}
+if err := sqlite.Migrate(ctx, db); err != nil {
+	db.Close()
+	return err
+}
+repo := sqlite.New(db)
+```
+
+这种方式需要自行确保 DSN 对每个连接启用了 `foreign_keys`。通常优先使用 `sqlite.Open`，避免遗漏必要设置。
+
 ## 初始化服务
+
+### SQLite
 
 ```go
 package main
 
 import (
-	"database/sql"
+	"context"
 	"time"
 
 	"github.com/eecopilot/userkit"
-	"github.com/eecopilot/userkit/postgres"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/eecopilot/userkit/sqlite"
 )
 
-func newUserService(databaseURL string) (*userkit.Service, error) {
-	db, err := sql.Open("pgx", databaseURL)
+func newSQLiteUserService(ctx context.Context, path string) (*userkit.Service, func() error, error) {
+	db, err := sqlite.Open(ctx, path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	repo := postgres.New(db)
-	return userkit.NewService(repo, userkit.Config{
+	svc, err := userkit.NewService(sqlite.New(db), userkit.Config{
 		JWTSecret:   "change-me-to-a-long-random-secret",
 		JWTIssuer:   "my-app",
 		JWTAudience: "my-app-users",
 		TokenTTL:    24 * time.Hour,
 	})
+	if err != nil {
+		db.Close()
+		return nil, nil, err
+	}
+	return svc, db.Close, nil
 }
 ```
+
+调用方负责关闭数据库：
+
+```go
+svc, closeDB, err := newSQLiteUserService(context.Background(), "./userkit.db")
+if err != nil {
+	log.Fatal(err)
+}
+defer closeDB()
+```
+
+### PostgreSQL
+
+```go
+func newPostgresUserService(databaseURL string) (*userkit.Service, func() error, error) {
+	db, err := sql.Open("pgx", databaseURL)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	svc, err := userkit.NewService(postgres.New(db), userkit.Config{
+		JWTSecret:   "change-me-to-a-long-random-secret",
+		JWTIssuer:   "my-app",
+		JWTAudience: "my-app-users",
+		TokenTTL:    24 * time.Hour,
+	})
+	if err != nil {
+		db.Close()
+		return nil, nil, err
+	}
+	return svc, db.Close, nil
+}
+```
+
+所需导入为 `database/sql`、`github.com/eecopilot/userkit/postgres` 和 `_ "github.com/jackc/pgx/v5/stdlib"`。
 
 `Config` 字段说明：
 
@@ -87,6 +180,21 @@ func newUserService(databaseURL string) (*userkit.Service, error) {
 | `BCryptCost` | bcrypt cost；未设置时使用 `bcrypt.DefaultCost`。 |
 | `Clock` | 可选时钟函数，主要用于测试。 |
 
+## SQLite 路径与内存数据库
+
+`sqlite.Open(ctx, path)` 的 `path` 可以使用：
+
+| 示例 | 用途 |
+| --- | --- |
+| `./userkit.db` | 当前目录下的持久化数据库文件。 |
+| `/var/lib/myapp/userkit.db` | 生产环境中的绝对路径。 |
+| `:memory:` | 临时内存数据库，关闭连接后数据消失。 |
+| `file:userkit_test?mode=memory&cache=shared` | 测试用共享内存数据库，连接池中的连接共享同一份数据。 |
+
+传入以 `file:` 开头的 DSN 时，已有查询参数会保留，`sqlite.Open` 会追加 userkit 所需的 pragma。使用内存数据库执行并发或连接池测试时，推荐 shared-cache DSN，避免不同连接看到不同数据库。
+
+SQLite 文件不应放在不可靠的网络文件系统上，也不建议多个应用实例同时写同一个数据库文件。备份运行中的 WAL 数据库时，应同时考虑 `.db`、`.db-wal` 和 `.db-shm` 文件，或使用 SQLite 的在线备份方式。
+
 ## Gin 接入
 
 单独启动一套路由：
@@ -95,21 +203,25 @@ func newUserService(databaseURL string) (*userkit.Service, error) {
 package main
 
 import (
+	"context"
 	"log"
 
 	"github.com/eecopilot/userkit/ginadapter"
 )
 
 func main() {
-	svc, err := newUserService("postgres://user:pass@localhost:5432/app?sslmode=disable")
+	svc, closeDB, err := newSQLiteUserService(context.Background(), "./userkit.db")
 	if err != nil {
 		log.Fatal(err)
 	}
+	defer closeDB()
 
 	router := ginadapter.New(svc).Routes()
 	log.Fatal(router.Run(":8080"))
 }
 ```
+
+使用 PostgreSQL 时改为调用 `newPostgresUserService(databaseURL)`，路由代码无需变化。
 
 挂载到已有 Gin engine：
 
@@ -118,7 +230,7 @@ router := gin.Default()
 ginadapter.New(svc).RegisterRoutes(router.Group("/api"))
 ```
 
-完整 RBAC consumer 示例见 [examples/rbacdemo/README.md](/Volumes/hd/home/eep/project/userkit/examples/rbacdemo/README.md)。
+完整 RBAC consumer 示例见 [examples/rbacdemo/README.md](../examples/rbacdemo/README.md)。
 
 ## net/http 接入
 
@@ -126,6 +238,7 @@ ginadapter.New(svc).RegisterRoutes(router.Group("/api"))
 package main
 
 import (
+	"context"
 	"log"
 	"net/http"
 
@@ -133,17 +246,44 @@ import (
 )
 
 func main() {
-	svc, err := newUserService("postgres://user:pass@localhost:5432/app?sslmode=disable")
+	svc, closeDB, err := newSQLiteUserService(context.Background(), "./userkit.db")
 	if err != nil {
 		log.Fatal(err)
 	}
+	defer closeDB()
 
 	handler := httpadapter.New(svc).Routes()
 	log.Fatal(http.ListenAndServe(":8080", handler))
 }
 ```
 
-如果你需要一个带角色提升和角色管理演示的完整样例，可以直接运行 [examples/rbacdemo/server/main.go](/Volumes/hd/home/eep/project/userkit/examples/rbacdemo/server/main.go) 和 [examples/rbacdemo/promote/main.go](/Volumes/hd/home/eep/project/userkit/examples/rbacdemo/promote/main.go)。
+如果你需要一个带角色提升和角色管理演示的完整样例，可以直接运行 [server/main.go](../examples/rbacdemo/server/main.go)；PostgreSQL 的角色提升工具见 [promote/main.go](../examples/rbacdemo/promote/main.go)。
+
+## 运行 RBAC demo
+
+使用 SQLite 时，数据库文件会自动创建和迁移：
+
+```bash
+go run ./examples/rbacdemo/server \
+  -driver sqlite \
+  -sqlite-path './userkit.db' \
+  -jwt-secret 'change-me-to-a-long-random-secret' \
+  -jwt-issuer 'rbac-demo' \
+  -addr ':8080'
+```
+
+使用 PostgreSQL 时，需要先完成迁移，然后运行：
+
+```bash
+go run ./examples/rbacdemo/server \
+  -driver postgres \
+  -database-url 'postgres://user:pass@localhost:5432/app?sslmode=disable' \
+  -jwt-secret 'change-me-to-a-long-random-secret' \
+  -jwt-issuer 'rbac-demo' \
+  -addr ':8080'
+```
+
+新注册用户默认只有 `user` 角色。初始化第一个 `super_admin` 的 PostgreSQL 和 SQLite 操作见 [RBAC demo 文档](../examples/rbacdemo/README.md#提升为超级管理员)。
 
 ## HTTP API
 
@@ -173,7 +313,7 @@ Gin adapter 和 `net/http` adapter 暴露相同的示例 API。
 
 ## RBAC
 
-内置 RBAC 文档见 [docs/rbac.md](/Volumes/hd/home/eep/project/userkit/docs/rbac.md)。当前预置角色如下：
+内置 RBAC 文档见 [rbac.md](rbac.md)。当前预置角色如下：
 
 - `super_admin`
 - `user_admin`
@@ -442,13 +582,25 @@ _ = user
 
 ## 本地测试
 
-普通单元测试：
+运行全部单元测试；SQLite repository 测试默认使用共享内存数据库，不依赖外部服务：
 
 ```bash
 go test ./...
 ```
 
-使用仓库内 `docker-compose.yml` 启动 PostgreSQL 后运行集成测试：
+强制跳过缓存并只验证 SQLite repository：
+
+```bash
+go test -count=1 ./sqlite
+```
+
+检查 SQLite 测试中的数据竞争：
+
+```bash
+go test -race ./sqlite
+```
+
+PostgreSQL 集成测试需要先使用仓库内 `docker-compose.yml` 启动 PostgreSQL：
 
 ```bash
 docker compose up -d postgres
@@ -458,6 +610,6 @@ set +a
 go test ./... -tags=integration
 ```
 
-集成测试会执行 `migrations/001_create_users.sql` 和 `migrations/002_add_rbac.sql`，并在测试前清空用户及 RBAC 相关表。
+PostgreSQL 集成测试会执行 `migrations/001_create_users.sql` 和 `migrations/002_add_rbac.sql`，并在测试前清空用户及 RBAC 相关表。
 
 `docker-compose.yml` 会自动读取仓库根目录的 `.env`。如果修改 `USERKIT_POSTGRES_PASSWORD`，已有 Docker volume 中的旧数据库密码不会自动改变；需要同步修改数据库用户密码，或重建 volume。
