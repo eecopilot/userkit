@@ -163,7 +163,7 @@ Gin 和 `net/http` 两套 adapter 保持一致行为。
 
 1. 定义领域模型与权限矩阵。
 2. 增加数据库 migration 和种子数据。
-3. 扩展 repository 接口和 PostgreSQL 实现。
+3. 扩展 repository 接口和 PostgreSQL / SQLite 实现。
 4. 增加 service 层 RBAC 能力。
 5. 在 adapter 中接入授权中间件。
 6. 增加角色管理 API。
@@ -179,6 +179,7 @@ Gin 和 `net/http` 两套 adapter 保持一致行为。
 - [x] 新增角色、权限、角色分配相关核心模型
 - [x] 扩展 `Repository` 接口，加入 RBAC 相关方法
 - [x] 实现 PostgreSQL repository 的 RBAC 基础读写能力
+- [x] 实现 SQLite repository 的 RBAC 基础读写能力和内嵌迁移
 - [x] 注册用户默认分配 `user` 角色
 - [x] 用户查询和列表结果带出 `roles`
 - [x] 扩展测试仓储以支持 RBAC 相关接口

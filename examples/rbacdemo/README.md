@@ -1,13 +1,30 @@
 # RBAC Demo
 
-这个目录提供一个最小可运行的 consumer demo，演示如何在独立 Go 项目中接入 `userkit`，并使用内置 RBAC 能力。
+这个目录提供一个最小可运行的 consumer demo，演示如何在独立 Go 项目中接入 `userkit`，使用 PostgreSQL 或 SQLite 保存数据，并使用内置 RBAC 能力。
 
 ## 目录
 
 - `server/main.go`：启动一个 Gin HTTP 服务，暴露 `userkit` 提供的用户和角色管理 API。
-- `promote/main.go`：把指定用户名提升为某个角色，默认用于初始化 `super_admin`。
+- `promote/main.go`：在 PostgreSQL 中把指定用户名提升为某个角色，默认用于初始化 `super_admin`。
 
-## 准备数据库
+## 使用 SQLite
+
+SQLite 不需要单独安装数据库服务，也不需要手工执行迁移。启动 server 时会创建数据库文件并自动迁移：
+
+```bash
+go run ./examples/rbacdemo/server \
+  -driver sqlite \
+  -sqlite-path './userkit.db' \
+  -jwt-secret 'change-me-to-a-long-random-secret' \
+  -jwt-issuer 'rbac-demo' \
+  -addr ':8080'
+```
+
+`-sqlite-path` 默认值为 `userkit.db`。数据库文件父目录必须已经存在，并且当前用户需要有读写权限。
+
+## 使用 PostgreSQL
+
+先执行迁移：
 
 先执行迁移：
 
@@ -16,10 +33,11 @@ psql 'postgres://user:pass@localhost:5432/app?sslmode=disable' -f migrations/001
 psql 'postgres://user:pass@localhost:5432/app?sslmode=disable' -f migrations/002_add_rbac.sql
 ```
 
-## 启动服务
+然后启动服务：
 
 ```bash
 go run ./examples/rbacdemo/server \
+  -driver postgres \
   -database-url 'postgres://user:pass@localhost:5432/app?sslmode=disable' \
   -jwt-secret 'change-me-to-a-long-random-secret' \
   -jwt-issuer 'rbac-demo' \
@@ -43,12 +61,31 @@ curl -X POST http://localhost:8080/auth/register \
 
 ## 提升为超级管理员
 
+### PostgreSQL
+
 ```bash
 go run ./examples/rbacdemo/promote \
   -database-url 'postgres://user:pass@localhost:5432/app?sslmode=disable' \
   -username alice \
   -role super_admin
 ```
+
+### SQLite
+
+SQLite demo 当前通过 `sqlite3` 命令初始化第一个超级管理员。建议先注册用户，再执行：
+
+```bash
+sqlite3 ./userkit.db <<'SQL'
+.timeout 5000
+INSERT INTO user_roles (user_id, role_name, created_at)
+SELECT id, 'super_admin', strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+FROM users
+WHERE lower(username) = lower('alice')
+ON CONFLICT (user_id, role_name) DO NOTHING;
+SQL
+```
+
+如果 server 使用了不同的 `-sqlite-path`，这里也要使用同一个数据库文件。命令执行后重新登录，以便后续请求读取用户当前角色和权限。
 
 ## 登录并调用角色接口
 

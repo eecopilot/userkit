@@ -2,12 +2,12 @@
 
 ## 项目目标
 
-这个项目是一个可复用的 Go 用户系统模块，module path 为 `github.com/eecopilot/userkit`。当前版本聚焦注册、登录验证、基础用户管理、PostgreSQL 持久化、JWT 鉴权、最小可用 RBAC 和 Gin/`net/http` 接入，方便后续项目直接 import 使用。
+这个项目是一个可复用的 Go 用户系统模块，module path 为 `github.com/eecopilot/userkit`。当前版本聚焦注册、登录验证、基础用户管理、PostgreSQL / SQLite 持久化、JWT 鉴权、最小可用 RBAC 和 Gin/`net/http` 接入，方便后续项目直接 import 使用。
 
 ## 当前版本边界
 
 - 核心包优先，Gin 是推荐 HTTP 接入方式，同时保留标准库 `net/http` 适配示例。
-- 使用 PostgreSQL，不实现 SQLite 或内存存储。
+- 提供 PostgreSQL 和 SQLite repository；SQLite 支持文件数据库和测试用内存数据库。
 - 使用 JWT，不实现 Session Cookie。
 - 用户管理仅覆盖基础能力：查询、列表、更新资料、启用/禁用、重置密码。
 - 提供最小可用 RBAC：预置角色/权限、动态角色、权限配置和角色分配。
@@ -23,6 +23,7 @@
 - [x] 初始化 Go module：`github.com/eecopilot/userkit`
 - [x] 设计核心领域模型：用户、注册输入、登录输入、更新资料、密码重置、启用/禁用状态
 - [x] 实现 PostgreSQL 存储层：创建、查询、邮箱/用户名查找、列表分页、更新、禁用/启用、密码哈希更新
+- [x] 实现 SQLite 存储层、内嵌迁移、自动初始化和 repository 测试
 - [x] 实现认证服务：注册、邮箱或用户名登录、密码哈希校验、JWT 签发、JWT 校验
 - [x] 实现用户管理服务：查询用户、分页列表、更新基础资料、启用/禁用、管理员重置密码
 - [x] 提供 Gin 示例接口：注册、登录、当前用户、用户列表、用户详情、更新、禁用/启用、重置密码
@@ -37,11 +38,12 @@
 
 - `config.go`、`model.go`、`repository.go`、`service.go`、`token.go`：核心 `userkit` 包。
 - `postgres/`：PostgreSQL repository 实现，依赖 `database/sql` 和 `pgx` driver。
+- `sqlite/`：SQLite repository、内嵌迁移和测试，使用纯 Go `modernc.org/sqlite` driver。
 - `ginadapter/`：推荐的 Gin handler 示例。
 - `httpadapter/`：标准库 `net/http` handler 示例。
 - `migrations/001_create_users.sql`：PostgreSQL 用户表初始化迁移。
 - `migrations/002_add_rbac.sql`：RBAC 角色、权限和关联表迁移。
-- `docs/usage.md`：接入使用指南，覆盖安装、迁移、服务初始化、Gin/`net/http` 接入、HTTP API 和测试命令。
+- `docs/usage.md`：接入使用指南，覆盖数据库选型、PostgreSQL / SQLite 初始化和迁移、Gin/`net/http` 接入、HTTP API 和测试命令。
 - `service_test.go`、`ginadapter/handler_test.go`、`httpadapter/handler_test.go`：单元测试。
 - `postgres/repository_integration_test.go`：可选集成测试入口。
 
@@ -71,7 +73,7 @@ go test ./... -tags=integration
 格式化：
 
 ```bash
-gofmt -w *.go postgres/*.go httpadapter/*.go ginadapter/*.go
+gofmt -w *.go postgres/*.go sqlite/*.go httpadapter/*.go ginadapter/*.go
 ```
 
 ## 本地 Ubuntu Server 使用方法
@@ -150,9 +152,32 @@ curl http://192.168.1.30:8080/users/USER_ID/permissions \
 
 ## 数据库迁移
 
-接入项目需要在启动前依次执行 `migrations/001_create_users.sql` 和 `migrations/002_add_rbac.sql`。迁移会创建 `users` 表、RBAC 相关表，并为非空邮箱、非空用户名创建大小写不敏感唯一索引。
+PostgreSQL 接入项目需要在启动前依次执行 `migrations/001_create_users.sql` 和 `migrations/002_add_rbac.sql`。迁移会创建 `users` 表、RBAC 相关表，并为非空邮箱、非空用户名创建大小写不敏感唯一索引。
+
+SQLite 推荐通过 `sqlite.Open(ctx, path)` 打开数据库。它会启用外键、WAL 和 busy timeout，并自动执行 `sqlite/migrations/` 中的内嵌迁移。如果接入项目自行创建 `*sql.DB`，需要先调用 `sqlite.Migrate(ctx, db)`，再使用 `sqlite.New(db)`。
 
 ## 接入示例
+
+SQLite：
+
+```go
+db, err := sqlite.Open(context.Background(), "./userkit.db")
+if err != nil {
+	return err
+}
+defer db.Close()
+
+repo := sqlite.New(db)
+svc, err := userkit.NewService(repo, userkit.Config{
+	JWTSecret: "change-me-to-a-long-random-secret",
+	JWTIssuer: "my-app",
+})
+if err != nil {
+	return err
+}
+```
+
+PostgreSQL：
 
 ```go
 db, err := sql.Open("pgx", databaseURL)
@@ -180,7 +205,7 @@ router := gin.Default()
 ginadapter.New(svc).RegisterRoutes(router.Group("/api"))
 ```
 
-接入项目需要 import：
+PostgreSQL 接入项目需要 import：
 
 ```go
 import (
@@ -190,6 +215,17 @@ import (
 	"github.com/eecopilot/userkit/ginadapter"
 	"github.com/eecopilot/userkit/postgres"
 	_ "github.com/jackc/pgx/v5/stdlib"
+)
+```
+
+SQLite 接入项目需要 import：
+
+```go
+import (
+	"context"
+
+	"github.com/eecopilot/userkit"
+	"github.com/eecopilot/userkit/sqlite"
 )
 ```
 
@@ -211,4 +247,4 @@ import (
 - 审计日志。
 - 多租户隔离。
 - refresh token 和 token 吊销。
-- MySQL、SQLite 或 Redis-backed repository。
+- MySQL 或 Redis-backed repository。
