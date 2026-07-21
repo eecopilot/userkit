@@ -36,6 +36,7 @@ func (h *Handler) RegisterRoutes(group gin.IRoutes) {
 	group.POST("/auth/register", h.Register)
 	group.POST("/auth/login", h.Login)
 	group.GET("/me", auth, h.Me)
+	group.POST("/me/change-password", auth, h.ChangePassword)
 	group.GET("/users", auth, h.RequirePermission(userkit.PermissionUserList), h.ListUsers)
 	group.GET("/users/:id", auth, h.RequireSelfOrPermission("", userkit.PermissionUserRead), h.GetUser)
 	group.GET("/users/:id/permissions", auth, h.RequireSelfOrPermission("", userkit.PermissionUserRead), h.GetUserPermissions)
@@ -231,6 +232,32 @@ func (h *Handler) DisableUser(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, user)
+}
+
+func (h *Handler) ChangePassword(c *gin.Context) {
+	user, ok := CurrentUser(c)
+	if !ok {
+		writeError(c, userkit.ErrUnauthorized)
+		return
+	}
+	var input struct {
+		OldPassword string `json:"old_password"`
+		NewPassword string `json:"new_password"`
+	}
+	if err := decodeJSON(c, &input); err != nil {
+		writeError(c, userkit.ErrInvalidInput)
+		return
+	}
+	updated, err := h.service.ChangePassword(c.Request.Context(), userkit.ChangePasswordInput{
+		UserID:      user.ID,
+		OldPassword: input.OldPassword,
+		NewPassword: input.NewPassword,
+	})
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, updated)
 }
 
 func (h *Handler) ResetPassword(c *gin.Context) {

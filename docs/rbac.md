@@ -85,6 +85,7 @@
 | `PATCH` | `/users/{id}` | 已登录 | `user:update:any` 或 `user:update:self` 且本人 |
 | `POST` | `/users/{id}/enable` | 已登录 | `user:enable` |
 | `POST` | `/users/{id}/disable` | 已登录 | `user:disable` |
+| `POST` | `/me/change-password` | 已登录 | 当前用户本人 |
 | `POST` | `/users/{id}/reset-password` | 已登录 | `user:reset_password` |
 | `GET` | `/permissions` | 已登录 | `role:assign` |
 | `GET` | `/roles` | 已登录 | `role:assign` |
@@ -101,6 +102,7 @@
 - `GET /users/{id}`
 - `GET /users/{id}/permissions`
 - `PATCH /users/{id}`
+- `POST /me/change-password`
 
 规则如下：
 

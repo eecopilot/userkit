@@ -36,6 +36,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("POST /auth/register", h.Register)
 	mux.HandleFunc("POST /auth/login", h.Login)
+	mux.Handle("POST /me/change-password", auth(http.HandlerFunc(h.ChangePassword)))
 	mux.Handle("GET /me", auth(http.HandlerFunc(h.Me)))
 	mux.Handle("GET /users", auth(h.RequirePermission(userkit.PermissionUserList)(http.HandlerFunc(h.ListUsers))))
 	mux.Handle("GET /users/{id}", auth(h.RequireSelfOrPermission("", userkit.PermissionUserRead)(http.HandlerFunc(h.getUser))))
@@ -249,6 +250,32 @@ func (h *Handler) DisableUser(w http.ResponseWriter, r *http.Request, userID str
 
 func (h *Handler) resetPassword(w http.ResponseWriter, r *http.Request) {
 	h.ResetPassword(w, r, r.PathValue("id"))
+}
+
+func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
+	user, ok := CurrentUser(r)
+	if !ok {
+		writeError(w, userkit.ErrUnauthorized)
+		return
+	}
+	var input struct {
+		OldPassword string `json:"old_password"`
+		NewPassword string `json:"new_password"`
+	}
+	if err := decodeJSON(w, r, &input); err != nil {
+		writeError(w, userkit.ErrInvalidInput)
+		return
+	}
+	updated, err := h.service.ChangePassword(r.Context(), userkit.ChangePasswordInput{
+		UserID:      user.ID,
+		OldPassword: input.OldPassword,
+		NewPassword: input.NewPassword,
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
 }
 
 func (h *Handler) ResetPassword(w http.ResponseWriter, r *http.Request, userID string) {

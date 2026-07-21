@@ -147,6 +147,7 @@ ginadapter.New(svc).RegisterRoutes(router.Group("/api"))
 | `POST` | `/auth/register` | 注册并返回 token。 |
 | `POST` | `/auth/login` | 登录并返回 token。 |
 | `GET` | `/me` | 获取当前用户。 |
+| `POST` | `/me/change-password` | 当前用户修改自己的密码。 |
 | `GET` | `/users` | 分页列出用户，需要 `user:list`。 |
 | `GET` | `/users/{id}` | 查询用户，需要 `user:read` 或本人访问。 |
 | `GET` | `/users/{id}/permissions` | 查询用户当前权限。 |

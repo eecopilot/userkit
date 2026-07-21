@@ -151,6 +151,46 @@ func TestServiceUpdateProfileRequiresIdentifier(t *testing.T) {
 	}
 }
 
+func TestServiceChangePassword(t *testing.T) {
+	repo := newFakeRepo()
+	svc := newTestService(t, repo)
+
+	result, err := svc.Register(context.Background(), RegisterInput{
+		Username: "alice",
+		Password: "password123",
+	})
+	if err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+
+	if _, err := svc.ChangePassword(context.Background(), ChangePasswordInput{
+		UserID: result.User.ID, OldPassword: "wrong-pass", NewPassword: "newpass123",
+	}); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("expected invalid old password, got %v", err)
+	}
+	if _, err := svc.ChangePassword(context.Background(), ChangePasswordInput{
+		UserID: result.User.ID, OldPassword: "password123", NewPassword: "password123",
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected same-password rejection, got %v", err)
+	}
+	if _, err := svc.ChangePassword(context.Background(), ChangePasswordInput{
+		UserID: result.User.ID, OldPassword: "password123", NewPassword: "short",
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected short password rejection, got %v", err)
+	}
+	if _, err := svc.ChangePassword(context.Background(), ChangePasswordInput{
+		UserID: result.User.ID, OldPassword: "password123", NewPassword: "newpass123",
+	}); err != nil {
+		t.Fatalf("ChangePassword() error = %v", err)
+	}
+	if _, err := svc.Login(context.Background(), LoginInput{Identifier: "alice", Password: "password123"}); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("expected old password to fail, got %v", err)
+	}
+	if _, err := svc.Login(context.Background(), LoginInput{Identifier: "alice", Password: "newpass123"}); err != nil {
+		t.Fatalf("expected new password to work, got %v", err)
+	}
+}
+
 func TestServiceResetPassword(t *testing.T) {
 	repo := newFakeRepo()
 	svc := newTestService(t, repo)
