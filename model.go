@@ -72,6 +72,14 @@ type ResetPasswordInput struct {
 	NewPassword string `json:"new_password"`
 }
 
+// ChangePasswordInput is for a signed-in user changing their own password.
+// Unlike ResetPasswordInput, it requires the current password.
+type ChangePasswordInput struct {
+	UserID      string `json:"user_id"`
+	OldPassword string `json:"old_password"`
+	NewPassword string `json:"new_password"`
+}
+
 type AssignRoleInput struct {
 	UserID string   `json:"user_id"`
 	Role   RoleName `json:"role"`

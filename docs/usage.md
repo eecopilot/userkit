@@ -294,6 +294,7 @@ Gin adapter 和 `net/http` adapter 暴露相同的示例 API。
 | `POST` | `/auth/register` | 注册并返回 token。 |
 | `POST` | `/auth/login` | 登录并返回 token。 |
 | `GET` | `/me` | 使用 Bearer Token 获取当前用户。 |
+| `POST` | `/me/change-password` | 使用 Bearer Token 修改当前用户密码。 |
 | `GET` | `/users?limit=50&offset=0` | 需要 Bearer Token 和 `user:list` 权限，分页列出用户。 |
 | `GET` | `/users/{id}` | 需要 Bearer Token，并满足 `user:read` 或本人访问。 |
 | `GET` | `/users/{id}/permissions` | 需要 Bearer Token，并满足 `user:read` 或本人访问，返回该用户当前权限。 |
@@ -440,7 +441,18 @@ curl -X POST http://localhost:8080/users/USER_ID/enable
 
 禁用后的用户不能登录，已有 token 在 `ValidateToken` 或 `/me` 中也会校验失败。
 
-### 重置密码
+### 修改自己的密码
+
+```bash
+curl -X POST http://localhost:8080/me/change-password \
+  -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer jwt-token' \
+  -d '{"old_password":"password123","new_password":"new-password123"}'
+```
+
+普通登录用户即可调用，需要提供当前密码。旧密码错误会返回未授权；新密码过短或与旧密码相同会返回参数错误。
+
+### 管理员重置密码
 
 ```bash
 curl -X POST http://localhost:8080/users/USER_ID/reset-password \
@@ -449,7 +461,7 @@ curl -X POST http://localhost:8080/users/USER_ID/reset-password \
   -d '{"new_password":"new-password123"}'
 ```
 
-需要 `user:reset_password` 权限。默认由 `user_admin` 和 `super_admin` 持有。
+需要 `user:reset_password` 权限。默认由 `user_admin` 和 `super_admin` 持有。管理员重置不需要旧密码。
 
 ### 角色管理
 

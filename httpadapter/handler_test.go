@@ -1,6 +1,7 @@
 package httpadapter
 
 import (
+	"encoding/json"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -44,6 +45,56 @@ func TestRegisterLoginAndMe(t *testing.T) {
 	router.ServeHTTP(users, req)
 	if users.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", users.Code, users.Body.String())
+	}
+}
+
+func TestChangePassword(t *testing.T) {
+	svc := testService(t)
+	router := New(svc).Routes()
+
+	register := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/auth/register", strings.NewReader(`{"username":"alice","password":"password123"}`))
+	router.ServeHTTP(register, req)
+	if register.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", register.Code, register.Body.String())
+	}
+	var auth map[string]any
+	if err := json.Unmarshal(register.Body.Bytes(), &auth); err != nil {
+		t.Fatal(err)
+	}
+	token, _ := auth["token"].(string)
+	if token == "" {
+		t.Fatal("expected token")
+	}
+
+	wrong := httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/me/change-password", strings.NewReader(`{"old_password":"nope","new_password":"newpass123"}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	router.ServeHTTP(wrong, req)
+	if wrong.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong old password expected 401, got %d %s", wrong.Code, wrong.Body.String())
+	}
+
+	okRec := httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/me/change-password", strings.NewReader(`{"old_password":"password123","new_password":"newpass123"}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	router.ServeHTTP(okRec, req)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", okRec.Code, okRec.Body.String())
+	}
+
+	oldLogin := httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/auth/login", strings.NewReader(`{"identifier":"alice","password":"password123"}`))
+	router.ServeHTTP(oldLogin, req)
+	if oldLogin.Code == http.StatusOK {
+		t.Fatal("old password should no longer work")
+	}
+
+	newLogin := httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/auth/login", strings.NewReader(`{"identifier":"alice","password":"newpass123"}`))
+	router.ServeHTTP(newLogin, req)
+	if newLogin.Code != http.StatusOK {
+		t.Fatalf("new password login expected 200, got %d: %s", newLogin.Code, newLogin.Body.String())
 	}
 }
 

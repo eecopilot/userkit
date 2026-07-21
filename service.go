@@ -192,6 +192,45 @@ func (s *Service) ResetPassword(ctx context.Context, input ResetPasswordInput) (
 	return record.Public(), nil
 }
 
+// ChangePassword verifies the caller's current password, then stores a new
+// password hash. This is the self-service counterpart to ResetPassword.
+func (s *Service) ChangePassword(ctx context.Context, input ChangePasswordInput) (User, error) {
+	userID := strings.TrimSpace(input.UserID)
+	if userID == "" {
+		return User{}, fmt.Errorf("%w: user id is required", ErrInvalidInput)
+	}
+	if strings.TrimSpace(input.OldPassword) == "" {
+		return User{}, fmt.Errorf("%w: old password is required", ErrInvalidInput)
+	}
+	if err := validatePassword(input.NewPassword); err != nil {
+		return User{}, err
+	}
+	if input.OldPassword == input.NewPassword {
+		return User{}, fmt.Errorf("%w: new password must be different from old password", ErrInvalidInput)
+	}
+
+	record, err := s.repo.GetUserByID(ctx, userID)
+	if err != nil {
+		return User{}, err
+	}
+	if record.Status == UserStatusDisabled {
+		return User{}, ErrDisabledUser
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(record.PasswordHash), []byte(input.OldPassword)); err != nil {
+		return User{}, ErrInvalidCredentials
+	}
+
+	hash, err := bcrypt.GenerateFromPassword([]byte(input.NewPassword), s.config.BCryptCost)
+	if err != nil {
+		return User{}, err
+	}
+	updated, err := s.repo.UpdatePasswordHash(ctx, userID, string(hash))
+	if err != nil {
+		return User{}, err
+	}
+	return updated.Public(), nil
+}
+
 func (s *Service) GetUserRoles(ctx context.Context, userID string) ([]RoleName, error) {
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
